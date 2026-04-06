@@ -396,6 +396,10 @@ document.addEventListener("DOMContentLoaded", function(){
           <input type="file" id="csvFile" accept=".csv" />
         </label>
         <button class="btn-danger" id="clearAllBtn">Borrar histórico</button>
+        <button class="btn-success" id="exportJsonBtn">Descargar respaldo completo</button>
+        <label class="file-label btn-primary">Restaurar respaldo
+          <input type="file" id="importJsonFile" accept=".json" />
+        </label>
       </div>
     </div>
 
@@ -964,6 +968,7 @@ document.addEventListener("DOMContentLoaded", function(){
 
     function persistHistory() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(historyData));
+      saveToServer('dashboard_history', historyData);
     }
 
     function loadHistory() {
@@ -972,6 +977,40 @@ document.addEventListener("DOMContentLoaded", function(){
       } catch {
         historyData = [];
       }
+    }
+
+    async function loadHistoryFromServer() {
+      try {
+        const res = await fetch('/api/data-load');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.dashboard_history && data.dashboard_history.length) {
+          historyData = data.dashboard_history;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(historyData));
+        }
+        if (data.ops_data && data.ops_data.length) {
+          localStorage.setItem('ops_integrado_v1', JSON.stringify(data.ops_data));
+        }
+        if (data.staff_data && data.staff_data.length) {
+          localStorage.setItem('ops_staff_integrado_v1', JSON.stringify(data.staff_data));
+        }
+        if (data.finance_data && data.finance_data.length) {
+          localStorage.setItem('ops_finanzas_integrado_v1', JSON.stringify(data.finance_data));
+        }
+        if (data.budget_data && data.budget_data.length) {
+          localStorage.setItem('ops_budget_integrado_v1', JSON.stringify(data.budget_data));
+        }
+      } catch (e) {
+        console.warn('No se pudo cargar datos del servidor:', e);
+      }
+    }
+
+    function saveToServer(storeKey, data) {
+      fetch('/api/data-save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storeKey, data })
+      }).catch(e => console.warn('Error guardando en servidor:', e));
     }
 
     function renderHistory(filter = '') {
@@ -1259,6 +1298,46 @@ document.addEventListener("DOMContentLoaded", function(){
       populatePeriodSelectors();
     });
 
+    $('exportJsonBtn').addEventListener('click', () => {
+      const backup = {
+        dashboard_history: historyData,
+        ops_data: JSON.parse(localStorage.getItem('ops_integrado_v1') || '[]'),
+        staff_data: JSON.parse(localStorage.getItem('ops_staff_integrado_v1') || '[]'),
+        finance_data: JSON.parse(localStorage.getItem('ops_finanzas_integrado_v1') || '[]'),
+        budget_data: JSON.parse(localStorage.getItem('ops_budget_integrado_v1') || '[]'),
+        exported_at: new Date().toISOString()
+      };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'respaldo_mantenimiento_' + new Date().toISOString().slice(0,10) + '.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    $('importJsonFile').addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(ev) {
+        try {
+          const backup = JSON.parse(ev.target.result);
+          if (!confirm('Esto reemplazará TODOS los datos actuales con el respaldo. ¿Continuar?')) return;
+          if (backup.dashboard_history) { historyData = backup.dashboard_history; localStorage.setItem(STORAGE_KEY, JSON.stringify(historyData)); saveToServer('dashboard_history', historyData); }
+          if (backup.ops_data) { localStorage.setItem('ops_integrado_v1', JSON.stringify(backup.ops_data)); saveToServer('ops_data', backup.ops_data); }
+          if (backup.staff_data) { localStorage.setItem('ops_staff_integrado_v1', JSON.stringify(backup.staff_data)); saveToServer('staff_data', backup.staff_data); }
+          if (backup.finance_data) { localStorage.setItem('ops_finanzas_integrado_v1', JSON.stringify(backup.finance_data)); saveToServer('finance_data', backup.finance_data); }
+          if (backup.budget_data) { localStorage.setItem('ops_budget_integrado_v1', JSON.stringify(backup.budget_data)); saveToServer('budget_data', backup.budget_data); }
+          alert('Respaldo restaurado correctamente. La página se recargará.');
+          location.reload();
+        } catch (err) {
+          alert('Error al leer el archivo de respaldo: ' + err.message);
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+
     function preloadDefaultsIfEmpty() {
       if (!historyData.length) {
         fillDemo();
@@ -1276,6 +1355,19 @@ document.addEventListener("DOMContentLoaded", function(){
     preloadDefaultsIfEmpty();
     populatePeriodSelectors();
     loadMainPeriod(selectedMainPeriod);
+
+    // Load from server and refresh if server has data
+    loadHistoryFromServer().then(() => {
+      selectedMainPeriod = historyData.length ? historyData[historyData.length - 1].periodo : selectedMainPeriod;
+      renderHistory();
+      renderTrendChart();
+      populatePeriodSelectors();
+      if (historyData.length) {
+        const last = historyData[historyData.length - 1];
+        renderDashboard(last);
+        loadMainPeriod(selectedMainPeriod);
+      }
+    });
   </script>
 
 
@@ -1657,8 +1749,9 @@ document.addEventListener("DOMContentLoaded", function(){
   function n(v){ const x=Number(v); return Number.isFinite(x)?x:0; }
   function fmt(v,d=0){ return Number(v||0).toLocaleString('es-AR',{minimumFractionDigits:d,maximumFractionDigits:d}); }
   function pct(v,d=1){ return fmt(v,d)+'%'; }
-  function save(){ localStorage.setItem(OPS_KEY, JSON.stringify(opsData)); localStorage.setItem(STAFF_KEY, JSON.stringify(staffData)); localStorage.setItem(FIN_KEY, JSON.stringify(finData)); localStorage.setItem(BUD_KEY, JSON.stringify(budgetData)); }
+  function save(){ localStorage.setItem(OPS_KEY, JSON.stringify(opsData)); localStorage.setItem(STAFF_KEY, JSON.stringify(staffData)); localStorage.setItem(FIN_KEY, JSON.stringify(finData)); localStorage.setItem(BUD_KEY, JSON.stringify(budgetData)); saveToServer('ops_data', opsData); saveToServer('staff_data', staffData); saveToServer('finance_data', finData); saveToServer('budget_data', budgetData); }
   function load(){ try{ opsData=JSON.parse(localStorage.getItem(OPS_KEY)||'[]'); staffData=JSON.parse(localStorage.getItem(STAFF_KEY)||'[]'); finData=JSON.parse(localStorage.getItem(FIN_KEY)||'[]'); budgetData=JSON.parse(localStorage.getItem(BUD_KEY)||'[]'); }catch(e){ opsData=[]; staffData=[]; finData=[]; budgetData=[]; } }
+  async function loadFromServer(){ try{ const r=await fetch('/api/data-load'); if(!r.ok) return; const d=await r.json(); if(d.ops_data&&d.ops_data.length){opsData=d.ops_data;localStorage.setItem(OPS_KEY,JSON.stringify(opsData));} if(d.staff_data&&d.staff_data.length){staffData=d.staff_data;localStorage.setItem(STAFF_KEY,JSON.stringify(staffData));} if(d.finance_data&&d.finance_data.length){finData=d.finance_data;localStorage.setItem(FIN_KEY,JSON.stringify(finData));} if(d.budget_data&&d.budget_data.length){budgetData=d.budget_data;localStorage.setItem(BUD_KEY,JSON.stringify(budgetData));} }catch(e){console.warn('Error cargando del servidor:',e);} }
   function statePres(v){ return v>=95?'green':(v>=85?'yellow':'red'); }
 
   function showModule(name){
@@ -2282,6 +2375,15 @@ document.addEventListener("DOMContentLoaded", function(){
   if(!budgetData.length) demoBudget();
   else { renderAll(); const rec = readOps(); validateCurrentOT(rec); }
   renderAll();
+
+  // Intentar cargar datos del servidor
+  loadFromServer().then(() => {
+    load();
+    selectedOpsPeriod = latestPeriod();
+    selectedFinPeriod = latestFinPeriod();
+    selectedBudgetPeriod = latestBudgetPeriod();
+    renderAll();
+  });
 })();
 </script>
 
